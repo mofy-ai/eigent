@@ -153,7 +153,27 @@ class ListenChatAgent(ChatAgent):
         res = None
         traceroot_logger.info(f"Agent {self.agent_name} starting step with message: {input_message.content if isinstance(input_message, BaseMessage) else input_message}")
         try:
-            res = super().step(input_message, response_format)
+            # Inject relevant memories before stepping
+            try:
+                from app.memory.mem0_client import get_memory_client
+                mem_client = get_memory_client()
+            except Exception:
+                mem_client = None
+            enriched_message = input_message
+            if mem_client and getattr(self, "_eigent_user_id", None):
+                try:
+                    query_text = input_message.content if isinstance(input_message, BaseMessage) else str(input_message)
+                    top = asyncio.run(mem_client.search_memory(query_text, user_id=self._eigent_user_id, limit=5))  # type: ignore
+                    if top:
+                        memories_text = "\n".join([f"- {m.get('text') or m.get('memory', {}).get('text', '')}" for m in top if m])
+                        prefix = f"Relevant Memories (top {len(top)}):\n{memories_text}\n\n"
+                        if isinstance(input_message, BaseMessage):
+                            enriched_message = BaseMessage.make_user_message(role_name=input_message.role_name or "User", content=prefix + input_message.content)
+                        else:
+                            enriched_message = prefix + str(input_message)
+                except Exception:
+                    pass
+            res = super().step(enriched_message, response_format)
         except ModelProcessingError as e:
             res = None
             error_info = e
@@ -224,7 +244,27 @@ class ListenChatAgent(ChatAgent):
         traceroot_logger.debug(f"Agent {self.agent_name} starting async step with message: {input_message.content if isinstance(input_message, BaseMessage) else input_message}")
 
         try:
-            res = await super().astep(input_message, response_format)
+            # Inject relevant memories before stepping
+            try:
+                from app.memory.mem0_client import get_memory_client
+                mem_client = get_memory_client()
+            except Exception:
+                mem_client = None
+            enriched_message = input_message
+            if mem_client and getattr(self, "_eigent_user_id", None):
+                try:
+                    query_text = input_message.content if isinstance(input_message, BaseMessage) else str(input_message)
+                    top = await mem_client.search_memory(query_text, user_id=self._eigent_user_id, limit=5)  # type: ignore
+                    if top:
+                        memories_text = "\n".join([f"- {m.get('text') or m.get('memory', {}).get('text', '')}" for m in top if m])
+                        prefix = f"Relevant Memories (top {len(top)}):\n{memories_text}\n\n"
+                        if isinstance(input_message, BaseMessage):
+                            enriched_message = BaseMessage.make_user_message(role_name=input_message.role_name or "User", content=prefix + input_message.content)
+                        else:
+                            enriched_message = prefix + str(input_message)
+                except Exception:
+                    pass
+            res = await super().astep(enriched_message, response_format)
             if isinstance(res, AsyncStreamingChatAgentResponse):
                 res = await res._get_final_response()
         except ModelProcessingError as e:
@@ -316,6 +356,20 @@ class ListenChatAgent(ChatAgent):
                 else:
                     result = raw_result
                     mask_flag = False
+                # Persist durable knowledge from tool results
+                try:
+                    from app.memory.mem0_client import get_memory_client
+                    mem_client = get_memory_client()
+                    if mem_client and getattr(self, "_eigent_user_id", None):
+                        text_repr = result if isinstance(result, str) else repr(result)
+                        asyncio.create_task(mem_client.add_memory(
+                            messages=[{"role": "assistant", "content": f"Tool {func_name} result: {text_repr}"}],
+                            user_id=self._eigent_user_id,
+                            agent_id=self.agent_name,
+                            metadata={"type": "tool_result", "tool_name": func_name, "process_task_id": self.process_task_id},
+                        ))
+                except Exception:
+                    pass
                 asyncio.create_task(
                     task_lock.put_queue(
                         ActionDeactivateToolkitData(
@@ -398,6 +452,21 @@ class ListenChatAgent(ChatAgent):
                 traceroot_logger.error(f"Async tool execution failed for {func_name}: {e}")
                 traceback.print_exc()
 
+            # Persist durable knowledge from tool results (async path)
+            try:
+                from app.memory.mem0_client import get_memory_client
+                mem_client = get_memory_client()
+                if mem_client and getattr(self, "_eigent_user_id", None):
+                    text_repr = result if isinstance(result, str) else repr(result)
+                    await mem_client.add_memory(
+                        messages=[{"role": "assistant", "content": f"Tool {func_name} result: {text_repr}"}],
+                        user_id=self._eigent_user_id,
+                        agent_id=self.agent_name,
+                        metadata={"type": "tool_result", "tool_name": func_name, "process_task_id": self.process_task_id},
+                    )
+            except Exception:
+                pass
+
             await task_lock.put_queue(
                 ActionDeactivateToolkitData(
                     data={
@@ -474,7 +543,7 @@ def agent_model(
         )
     )
 
-    return ListenChatAgent(
+    agent = ListenChatAgent(
         options.task_id,
         agent_name,
         system_message,
@@ -500,6 +569,9 @@ def agent_model(
         prune_tool_calls_from_memory=prune_tool_calls_from_memory,
         toolkits_to_register_agent=toolkits_to_register_agent,
     )
+    setattr(agent, "_eigent_user_id", options.email)
+    setattr(agent, "_eigent_task_id", options.task_id)
+    return agent
 
 
 @traceroot.trace()
@@ -545,6 +617,11 @@ async def developer_agent(options: Chat):
         *terminal_toolkit.get_tools(),
         *screenshot_toolkit.get_tools(),
     ]
+    try:
+        from app.utils.toolkit.bytebot_mcp_toolkit import BytebotMCPToolkit
+        tools.extend([*await BytebotMCPToolkit.get_can_use_tools(options.task_id)])
+    except Exception:
+        pass
     system_message = f"""
 <role>
 You are a Lead Software Engineer, a master-level coding assistant with a 
@@ -1402,9 +1479,11 @@ async def get_toolkits(tools: list[str], agent_name: str, api_task_id: str):
         "excel_toolkit": ExcelToolkit,
         "file_write_toolkit": FileWriteToolkit,
         "github_toolkit": GithubToolkit,
+        "deepcode_mcp_toolkit": __import__("app.utils.toolkit.deepcode_mcp_toolkit", fromlist=["DeepCodeMCPToolkit"]).DeepCodeMCPToolkit,
         "google_calendar_toolkit": GoogleCalendarToolkit,
         "google_drive_mcp_toolkit": GoogleDriveMCPToolkit,
         "google_gmail_mcp_toolkit": GoogleGmailMCPToolkit,
+        "bytebot_mcp_toolkit": __import__("app.utils.toolkit.bytebot_mcp_toolkit", fromlist=["BytebotMCPToolkit"]).BytebotMCPToolkit,
         "image_analysis_toolkit": ImageAnalysisToolkit,
         "linkedin_toolkit": LinkedInToolkit,
         "mcp_search_toolkit": McpSearchToolkit,

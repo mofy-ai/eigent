@@ -277,6 +277,7 @@ export const handleDependencyInstallation = async () => {
       python_process = await startBackend((port) => {
         backendPort = port;
         log.info(' backend service start success', { port });
+        try { addMcp('eigent', { url: `http://127.0.0.1:${backendPort}/mcp` }); } catch (e) { log.warn('failed to add local MCP entry', e as any); }
       });
 
       // Notify frontend to install success
@@ -1046,6 +1047,7 @@ const checkAndStartBackend = async () => {
     python_process = await startBackend((port) => {
       backendPort = port;
       log.info('Backend service started successfully', { port });
+      try { addMcp('eigent', { url: `http://127.0.0.1:${backendPort}/mcp` }); } catch (e) { log.warn('failed to add local MCP entry', e as any); }
     });
 
     python_process?.on('exit', (code, signal) => {
