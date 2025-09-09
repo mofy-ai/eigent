@@ -11,6 +11,7 @@ from app.component import code
 from app.exception.exception import UserException
 from app.model.chat import Chat, HumanReply, McpServers, Status, SupplementChat
 from app.service.chat_service import step_solve
+from app.service.memory_service import memory_service
 from app.service.task import (
     Action,
     ActionImproveData,
@@ -51,6 +52,14 @@ async def post(data: Chat, request: Request):
 
     if data.is_cloud():
         os.environ["cloud_api_key"] = data.api_key
+    
+    # Persist initial user message into Mem0 (best-effort)
+    try:
+        await memory_service.add([
+            {"role": "user", "content": data.question}
+        ], user_id=data.email, agent_id="user", metadata={"task_id": data.task_id, "type": "user_message"})
+    except Exception:
+        pass
     
     chat_logger.info(f"Chat session initialized, starting streaming response for task_id: {data.task_id}")
     return StreamingResponse(step_solve(data, request, task_lock), media_type="text/event-stream")

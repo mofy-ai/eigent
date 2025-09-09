@@ -1,0 +1,48 @@
+version: '3.9'
+
+services:
+  eigent-backend:
+    image: ghcr.io/astral-sh/uv:bookworm
+    working_dir: /app/backend
+    volumes:
+      - ./backend:/app/backend
+      - ~/.eigent:/root/.eigent
+    command: ["uv", "run", "uvicorn", "main:api", "--host", "127.0.0.1", "--port", "5001", "--loop", "asyncio"]
+    environment:
+      - PYTHONIOENCODING=utf-8
+      - MEM0_API_KEY=${MEM0_API_KEY}
+      - MEM0_ORG_ID=${MEM0_ORG_ID}
+      - MEM0_PROJECT_ID=${MEM0_PROJECT_ID}
+      - MEM0_BASE_URL=${MEM0_BASE_URL}
+      - BYTEBOT_BASE_URL=http://127.0.0.1:9990
+      - DEEPCODE_SERVER_URL=http://127.0.0.1:8765/mcp
+      - EIGENT_MCP_TOKEN=${EIGENT_MCP_TOKEN}
+    healthcheck:
+      test: ["CMD", "bash", "-lc", "curl -sf http://127.0.0.1:5001/health >/dev/null"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    network_mode: host
+
+  deepcode-mcp:
+    build:
+      context: ../DeepCode
+      dockerfile: Dockerfile
+    command: ["python", "-m", "deepcode.mcp_server.main"]
+    network_mode: host
+    healthcheck:
+      test: ["CMD", "bash", "-lc", "curl -sf http://127.0.0.1:8765/health >/dev/null"]
+      interval: 20s
+      timeout: 3s
+      retries: 10
+
+  bytebot-desktop:
+    image: bytebot/bytebot-desktop:latest
+    network_mode: host
+    healthcheck:
+      test: ["CMD", "bash", "-lc", "curl -sf http://127.0.0.1:9990/mcp >/dev/null"]
+      interval: 20s
+      timeout: 3s
+      retries: 10
+
+# Note: Using host network for simplicity in local development. Do not use in production.

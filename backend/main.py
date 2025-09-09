@@ -20,6 +20,14 @@ logger.info(f"Loading routers with prefix: '{prefix}'")
 auto_include_routers(api, prefix, "app/controller")
 logger.info("All routers loaded successfully")
 
+# Mount MCP SSE server
+try:
+    from app.mcp.server import mount_mcp
+    mount_mcp(api)
+    logger.info("MCP server mounted at /mcp")
+except Exception as e:
+    logger.error(f"Failed to mount MCP server: {e}")
+
 
 # Configure Loguru
 log_path = os.path.expanduser("~/.eigent/runtime/log/app.log")
